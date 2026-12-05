@@ -11,7 +11,7 @@ import numpy as np
 
 from ..questions import Question, as_text
 from . import Backend, Item, Scored
-from ._hf import fit_text, load_pretrained, pick_device, require_torch
+from ._hf import fit_text, load_pretrained, model_source, pick_device, require_torch
 
 
 def hypotheses(q: Question) -> list[str]:
@@ -39,7 +39,7 @@ class NLIBackend(Backend):
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
         self.torch = torch
         self.device = pick_device(torch, device or card.options.get("device"))
-        repo = card.options["hf_model"]
+        repo = model_source(card)
         self.tokenizer = AutoTokenizer.from_pretrained(repo)
         # Half precision on a GPU (how the checkpoint is published); float32 on the CPU, where float16 is slow or unsupported.
         dtype = torch.float32 if self.device == "cpu" else torch.float16

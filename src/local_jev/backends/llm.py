@@ -16,13 +16,15 @@ from __future__ import annotations
 import copy
 import json
 import string
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
 
 from ..questions import Question, as_text
 from . import Backend, Item, Scored
-from ._hf import fit_text, load_pretrained, pick_device, require_torch
+from ._hf import (apply_placement, build_device_map, expert_modules, fit_text, load_pretrained, model_source,
+                  pick_device, require_torch)
 
 SYSTEM = ("You are a careful, literal classifier. Read the input and the question, then answer with the single "
           "letter of the best option and nothing else.")
@@ -115,7 +117,7 @@ class LLMBackend(Backend):
         from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
         self.torch = torch
         self.device = pick_device(torch, device or card.options.get("device"))
-        repo = card.options["hf_model"]
+        repo = model_source(card)
         self.tokenizer = AutoTokenizer.from_pretrained(repo, padding_side="left")
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -132,11 +134,35 @@ class LLMBackend(Backend):
             model = load_pretrained(transformers.Qwen3_5ForCausalLM, repo, dtype, config=config.get_text_config())
         else:
             model = load_pretrained(AutoModelForCausalLM, repo, dtype)
-        self.model = model.to(self.device).eval()
+        self.model = self._place(model, card).eval()
         self.context_tokens = int(card.options.get("context_tokens", 8192))
         self.batch = int(card.options.get("batch_size", 8))
         self.share = bool(card.options.get("share_prefix", True))
         self.letters = [self._single_token(ch) for ch in string.ascii_uppercase]
+
+    def _place(self, model, card):
+        """Move the weights to the GPU, or split them GPU/CPU when the card asks for it.
+
+        ``npl`` and ``ncmoe`` mirror llama.cpp's ``--n-gpu-layers`` and ``--n-cpu-moe``: ``npl`` decoder
+        layers stay in VRAM (default 99: all), and the expert weights of the first ``ncmoe`` of those stay
+        in RAM (default 0: all in VRAM). On a machine with no accelerator every weight goes to the CPU and
+        the keys are ignored. accelerate's hooks move activations across the split; the logits still come
+        back on the device the input was on.
+        """
+        npl, ncmoe = int(card.options.get("npl", 99)), int(card.options.get("ncmoe", 0))
+        if npl < 0 or ncmoe < 0:
+            raise ValueError(f"model {card.name!r}: npl and ncmoe must be 0 or more")
+        if self.device == "cpu":
+            return model.to("cpu")
+        if npl >= 99 and not ncmoe:
+            return model.to(self.device)                      # the default: every weight on the accelerator, no hooks
+        if ncmoe and not expert_modules(model):
+            # a dense model has no expert weights to offload; the rest of the split still applies
+            warnings.warn(f"model {card.name!r}: ncmoe={ncmoe} ignored, this model has no MoE expert layers",
+                          RuntimeWarning, stacklevel=2)
+            ncmoe = 0
+        device_map = build_device_map(model, self.device, npl=npl, ncmoe=ncmoe)
+        return apply_placement(model, device_map) if device_map else model.to(self.device)
 
     def _single_token(self, text: str) -> int:
         ids = self.tokenizer.encode(text, add_special_tokens=False)
