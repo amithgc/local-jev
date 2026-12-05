@@ -51,7 +51,7 @@ The defaults are deliberately gentle (one pass over 40,000 examples at a low lea
 
 ## 4. Judge it before using it
 
-Copy `models/hf/nli-deberta-large-ft1/` (about 1.7 GB) and `models/cards/nli-deberta-large-ft1.json` to the machine that serves local-jev, fix the `hf_model` path in the card if the folder moved, then calibrate it, run JevBench's public items against it ([how](../docs/training.md#independent-benchmark)), and use the comparator and the held-out tasks as regression checks:
+Copy `models/hf/nli-deberta-large-ft1/` (about 1.7 GB) and `models/cards/nli-deberta-large-ft1.json` to the machine that serves local-jev, fix the `local_path` in the card if the folder moved, then calibrate it, run JevBench's public items against it ([how](../docs/training.md#independent-benchmark)), and use the comparator and the held-out tasks as regression checks:
 
 ```sh
 .venv/bin/python training/calibrate.py --model nli-deberta-large-ft1

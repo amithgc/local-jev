@@ -69,6 +69,80 @@ def test_user_cards_override_builtin_ones(tmp_path, monkeypatch):
     assert "broken" not in cards
 
 
+def test_local_path_is_an_offline_alternative_to_hf_model(tmp_path):
+    import local_jev.models as models
+    from local_jev.backends._hf import model_source
+    local = tmp_path / "moved-model"
+    local.mkdir()
+    (local / "config.json").write_text("{}")
+    card = ModelCard("mine", backend="llm", options={"local_path": str(local)})
+    assert model_source(card) == str(local)                            # no network, no cache lookup
+    assert card.unavailable() is None and models.on_disk(card, {})
+    assert model_source(ModelCard("both", options={"hf_model": "org/model", "local_path": str(local)})) == str(local)
+    assert model_source(ModelCard("remote", options={"hf_model": "org/model"})) == "org/model"
+    missing = ModelCard("gone", backend="llm", options={"local_path": str(tmp_path / "nope")})
+    assert "local_path is not a directory" in missing.unavailable() and not models.on_disk(missing, {})
+    (local / "config.json").unlink()
+    assert "no config.json" in ModelCard("bare", options={"local_path": str(local)}).unavailable()
+    with pytest.raises(RuntimeError, match="hf_model repository id or a local_path"):
+        model_source(ModelCard("empty", backend="llm"))
+
+
+def test_local_path_is_relative_to_local_jev_home(tmp_path, monkeypatch):
+    import local_jev.models as models
+    (tmp_path / "models" / "hf" / "tuned").mkdir(parents=True)
+    (tmp_path / "models" / "hf" / "tuned" / "config.json").write_text("{}")
+    monkeypatch.setattr(models, "ROOT", tmp_path)
+    card = ModelCard("tuned", options={"local_path": "models/hf/tuned"})
+    assert models.resolve_path("models/hf/tuned") == tmp_path / "models" / "hf" / "tuned" and models.on_disk(card, {})
+    assert models.resolve_path(str(tmp_path)) == tmp_path              # an absolute path is left alone
+
+
+def test_npl_and_ncmoe_place_layers_on_the_cpu():
+    from types import SimpleNamespace
+    from local_jev.backends._hf import build_device_map, expert_modules
+
+    def fake(names):
+        return SimpleNamespace(named_modules=lambda: [(n, None) for n in names])
+
+    layers = [f"model.layers.{i}" for i in range(3)]
+    dense = fake(["", "model", "model.embed_tokens"] +                  # named_modules order = execution order
+                 [x for layer in layers for x in (layer, f"{layer}.self_attn", f"{layer}.mlp")] +
+                 ["model.norm", "lm_head"])
+    assert build_device_map(dense, "cuda") == {}                       # defaults: everything on the GPU, no hooks
+    one = build_device_map(dense, "cuda", npl=1)
+    assert one["model.layers.0"] == "cuda" and one["model.layers.1"] == one["model.layers.2"] == "cpu"
+    assert one["model.embed_tokens"] == one["model.norm"] == one["lm_head"] == "cuda"
+    assert build_device_map(dense, "cuda", npl=0)["model.layers.0"] == "cpu"
+    assert one["model.layers.0.self_attn"] == "cuda"                   # a GPU layer's children move with it
+
+    moe = fake(["", "model", "model.embed_tokens"] +
+               [x for layer in layers for x in (layer, f"{layer}.self_attn", f"{layer}.mlp", f"{layer}.mlp.experts")] +
+               ["model.norm", "lm_head"])
+    assert expert_modules(moe) == {f"{layer}.mlp.experts": layer for layer in layers}
+    assert expert_modules(dense) == {}
+    split = build_device_map(moe, "cuda", ncmoe=1)                     # experts of layer 0 to the CPU, its attention stays
+    assert split["model.layers.0.mlp.experts"] == "cpu" and split["model.layers.0.self_attn"] == "cuda"
+    assert split["model.layers.0"] == "cuda" and split["model.layers.1.mlp.experts"] == "cuda"
+    beyond = build_device_map(moe, "cuda", npl=1, ncmoe=1)             # beyond npl: the whole layer is on the CPU already
+    assert beyond["model.layers.1"] == "cpu"                           # its children were loaded on the CPU already
+    from local_jev.backends._hf import boundary_modules
+    order = [n for n, _ in moe.named_modules() if n]
+    assert boundary_modules(order, one, "cuda") == ["model.layers.1", "model.norm"]      # down at layer 1, back for the norm
+    assert boundary_modules(order, split, "cuda") == ["model.layers.0.mlp.experts", "model.layers.1"]   # down, then back up
+    assert boundary_modules(order, beyond, "cuda") == ["model.layers.0.mlp.experts", "model.norm"]
+    assert boundary_modules([], {}, "cuda") == []
+    from local_jev.backends._hf import effective_device
+    assert effective_device("model.layers.1.mlp.down_proj", one, "cuda") == "cpu"   # inherits its layer's device
+    assert effective_device("model.layers.0.self_attn", one, "cuda") == "cuda"
+
+
+def test_bad_placement_keys_report_why():
+    card = ModelCard("bad", backend="llm", options={"hf_model": "x/y", "ncmoe": "two"})
+    assert "ncmoe must be an integer" in card.unavailable()
+    assert "npl must be an integer" in ModelCard("bad", backend="llm", options={"hf_model": "x/y", "npl": -1}).unavailable()
+
+
 def test_default_is_the_best_model_that_needs_no_download(monkeypatch):
     import local_jev.models as models
     cards = {"nli-deberta-large": ModelCard("nli-deberta-large", priority=70), "tuned": ModelCard("tuned", priority=75),

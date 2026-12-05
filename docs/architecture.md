@@ -310,9 +310,13 @@ An abridged built-in card:
 | `evaluation` | the UI, the comparator report | the JevBench result, written by `evals/jevbench_cards.py` |
 | `size` | the UI | parameters, download in GB (measured on disk) and memory in GB (estimated from the weights; for Qwen3.5 without the unused vision weights) |
 | `summary`, `use_when`, `avoid_when` | the UI | plain-language guidance shown on the Models page and in the model picker |
-| everything else | the backend, as options | `hf_model`, `context_tokens`, `batch_size`, `device` for `nli` and `llm`; `prompt`, `dtype` and `share_prefix` for `llm`; `members` and `weights` for `ensemble` |
+| everything else | the backend, as options | `hf_model` or `local_path`, `context_tokens`, `batch_size`, `device` for `nli` and `llm`; `prompt`, `dtype`, `share_prefix`, `npl` and `ncmoe` for `llm`; `members` and `weights` for `ensemble` |
 
 Pointing a new card at a different Hugging Face repository, or at a local model directory, is all it takes to try another entailment model or another instruct model. `ModelCard.unavailable()` returns the reason a model cannot be loaded right now, or `None`; the CLI, `GET /api/meta` and the UI all show it. `on_disk()` reports whether a model's weights are already in the local cache (for an ensemble, whether all its members' are).
+
+`local_path` is the offline alternative to `hf_model`: a directory that already holds `config.json` and the weights. It is absolute, `~`-relative, or relative to `LOCAL_JEV_HOME`, and it wins when both keys are present. A missing directory, or one without `config.json`, shows up in `unavailable()` before anything is loaded.
+
+`npl` and `ncmoe` are the GPU/CPU split for the `llm` backend, mirroring llama.cpp's `--n-gpu-layers` and `--n-cpu-moe`. `npl` keeps the first N decoder layers in VRAM (default 99: all). `ncmoe` sends the MoE expert weights of the first N of those layers to the CPU while their attention stays on the GPU (default 0). `_hf.build_device_map()` decides which module goes where, and `_hf.apply_placement()` moves the weights and installs an accelerate hook on each device boundary (CPU modules keep their weights in RAM and compute there; only the hidden states cross). `_hf.model_source()` resolves `local_path`/`hf_model` for both backends. Neither key has any effect on a CPU-only machine, and `ncmoe` on a dense model is an error naming the key.
 
 ### Choosing a model
 

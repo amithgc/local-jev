@@ -7,7 +7,12 @@ Two places are searched, the second winning on a name clash:
 
 A card is a small JSON file. ``name``, ``description``, ``release_date``, ``backend``, ``license``,
 ``calibration`` and ``priority`` are understood everywhere; every other key is passed to the backend as
-an option (``hf_model``, ``context_tokens``, ``batch_size``, ``device``, ``members``, ``weights``).
+an option (``hf_model`` or ``local_path``, ``context_tokens``, ``batch_size``, ``device``, ``npl``,
+``ncmoe``, ``members``, ``weights``).
+
+Weights come from one of two keys. ``hf_model`` is a Hugging Face repository id, downloaded on first use
+and cached. ``local_path`` is a directory already on disk -- a fine-tuned model, or a download moved out
+of the cache -- and needs no network. When both are present ``local_path`` wins.
 """
 from __future__ import annotations
 
@@ -53,6 +58,16 @@ class ModelCard:
         """Why this model cannot be loaded right now, or None if it can."""
         if self.backend == "ensemble":
             return None                                   # its members are checked when it loads
+        if self.options.get("local_path"):
+            folder = resolve_path(self.options["local_path"])
+            if not folder.is_dir():
+                return f"local_path is not a directory: {folder}"
+            if not (folder / "config.json").is_file():
+                return f"local_path has no config.json: {folder}"
+        for key in ("npl", "ncmoe"):
+            value = self.options.get(key, 0)
+            if self.backend == "llm" and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+                return f"{key} must be an integer of 0 or more, got {value!r}"
         try:
             import torch  # noqa: F401
             import transformers  # noqa: F401
@@ -61,10 +76,19 @@ class ModelCard:
         return None
 
 
+def resolve_path(value: str) -> Path:
+    """A card's ``local_path``: absolute, ``~``-relative, or relative to ``LOCAL_JEV_HOME`` (the repository root)."""
+    path = Path(os.path.expanduser(str(value)))
+    return path if path.is_absolute() else ROOT / path
+
+
 def on_disk(card: ModelCard, cards: dict) -> bool:
     """True if loading this model will not start a download. The default model is never one that would."""
     if card.backend == "ensemble":
         return all(m in cards and on_disk(cards[m], cards) and not cards[m].unavailable() for m in card.options.get("members", []))
+    if card.options.get("local_path"):
+        folder = resolve_path(card.options["local_path"])
+        return folder.is_dir() and (folder / "config.json").is_file()
     repo = str(card.options.get("hf_model", ""))
     if Path(repo).is_dir():                       # a fine-tuned model saved locally (training/train_nli.py)
         return (Path(repo) / "config.json").exists()

@@ -238,6 +238,17 @@ Latencies are from an Apple M4 Max. `llm-qwen3.5-4b` is slow for its size on a M
  "license": "<its licence>", "context_tokens": 32768, "priority": 65}
 ```
 
+`hf_model` names a Hugging Face repository, downloaded on first use. To serve weights already on disk instead — a model you moved, or a fine-tune — replace it with `"local_path": "/full/path/to/the/model/folder"`. A local path needs no network; when both keys are present, `local_path` wins. The folder must hold `config.json` and the usual `*.safetensors` (or `*.bin`) files.
+
+**GPU / CPU split.** Two optional keys mirror llama.cpp's `--n-gpu-layers` and `--n-cpu-moe`, for a model that does not fit in VRAM:
+
+```json
+{"name": "my-moe", "backend": "llm", "local_path": "/data/models/<MoE instruct model>",
+ "prompt": "json", "priority": 65, "npl": 24, "ncmoe": 8}
+```
+
+`npl` is the number of decoder layers kept in VRAM (default `99`: all of them). `ncmoe` is how many of those layers keep their MoE expert weights in RAM instead (default `0`: all on the GPU); attention and shared weights stay on the GPU. Both keys are ignored on a machine with no GPU. Offloaded weights are slower, so lower `npl` or raise `ncmoe` only as far as VRAM requires.
+
 The `llm` backend lays a question out as plain text or as one JSON object, and the card's `"prompt"` chooses. It matters: Qwen3.5-4B scores 73.2% plain and 80.5% JSON, while Qwen3-4B does better plain. Measure both. See [docs/training.md](docs/training.md#independent-benchmark) for calibrating and benchmarking, and [docs/architecture.md](docs/architecture.md#6-the-engine-and-the-model-registry) for every card field.
 
 ## How it compares
